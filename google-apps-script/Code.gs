@@ -17,10 +17,16 @@ function doGet(e) {
 
 function doPost(e) {
   try {
-    const config = getConfig();
     const params = e && e.parameter ? e.parameter : {};
+    const action = clean(params.action);
+    const config = getConfig();
+
+    if (action === "approve" || action === "reject" || action === "adminList") {
+      return handleAdminAction(action, params, config);
+    }
+
     const musicType = clean(params.musicType) || "Gigs";
-    const dateValue = params.date;
+    const dateValue = clean(params.date);
     const startTime = clean(params.startTime);
     const endTime = clean(params.endTime);
     const location = clean(params.location);
@@ -36,89 +42,43 @@ function doPost(e) {
     if (!dateValue || !startTime || !endTime || !location || !rate || !gearProvided || !loadIn) {
       return textResponse("Missing required fields.");
     }
-
-    if (website) {
-      return textResponse("Rejected.");
-    }
-
+    if (website) return textResponse("Rejected.");
     if (!isOldEnough(startedAt, config.minSubmitSeconds)) {
       return textResponse("Rejected: submitted too quickly.");
     }
 
-    const privateCalendar = getCalendarOrThrow(config.privateCalendarId, "Private calendar not found.");
-    const publicCalendar = getCalendarOrThrow(config.publicCalendarId, "Public calendar not found.");
-    const eventTimes = buildTimedRange(dateValue, startTime, endTime, privateCalendar.getTimeZone());
+    const calendar = getCalendarOrThrow(config.privateCalendarId, "Private calendar not found.");
+    buildTimedRange(dateValue, startTime, endTime, calendar.getTimeZone());
 
-    const fingerprint = buildFingerprint({
-      musicType,
-      dateValue,
-      startTime,
-      endTime,
-      location,
-      rate,
-      gearProvided,
-      loadIn,
-      contact,
-    });
-
+    const details = {
+      musicType, dateValue, startTime, endTime, location, rate,
+      gearProvided, loadIn, contact, notes, timezone
+    };
+    const fingerprint = buildFingerprint(details);
     if (isDuplicateSubmission(fingerprint)) {
       return textResponse("Rejected: duplicate submission.");
     }
 
-    const privateEvent = privateCalendar.createEvent(
-      `${config.eventTitlePrefix} (${musicType}): ${location}`,
-      eventTimes.start,
-      eventTimes.end,
-      {
-        description: buildPrivateEventDescription({
-          musicType,
-          dateValue,
-          startTime,
-          endTime,
-          location,
-          rate,
-          gearProvided,
-          loadIn,
-          contact,
-          notes,
-          timezone,
-        }),
-        location,
-      }
-    );
-
-    privateEvent.setColor(CalendarApp.EventColor.PALE_GREEN);
-
-    const publicEvent = upsertPublicBlockForSourceEvent(privateEvent, publicCalendar, config);
-    rememberSubmission(fingerprint, privateEvent.getId(), config.cooldownSeconds);
-
-    let mailStatus = "mail=ok";
+    const requestId = Utilities.getUuid();
+    const sheet = getBookingSheet();
+    const now = new Date();
+    sheet.appendRow([
+      requestId, now, "Pending", musicType, dateValue, startTime, endTime,
+      location, rate, gearProvided, loadIn, contact, notes, timezone,
+      fingerprint, "", "", "", ""
+    ]);
+    rememberSubmission(fingerprint, requestId, config.cooldownSeconds);
 
     try {
-      sendBookingNotification({
-        notificationEmail: config.notificationEmail,
-        musicType,
-        dateValue,
-        startTime,
-        endTime,
-        location,
-        rate,
-        gearProvided,
-        loadIn,
-        contact,
-        notes,
-        timezone,
-        privateEventId: privateEvent.getId(),
-        publicEventId: publicEvent ? publicEvent.getId() : "",
-      });
+      sendBookingRequestNotification(config.notificationEmail, details, requestId);
     } catch (mailError) {
-      mailStatus = `mail=failed:${mailError.message}`;
-      Logger.log(`Mail send failed: ${mailError.message}`);
+      Logger.log("Request notification failed: " + mailError.message);
     }
 
-    return textResponse(`Created private=${privateEvent.getId()} public=${publicEvent.getId()} ${mailStatus}`);
+    return textResponse("REQUEST_RECEIVED:" + requestId);
   } catch (error) {
-    return textResponse(`Error: ${error.message}`);
+    Logger.log("Booking request failed: " + error.stack);
+    return textResponse("Error: " + error.message);
   }
 }
 
@@ -620,14 +580,138 @@ function jsonpResponse(callback, payload) {
 
 function printSetupInstructions() {
   Logger.log("Add these Script Properties:");
+  Logger.log("BOOKING_SPREADSHEET_ID=your-google-sheet-id");
+  Logger.log("ADMIN_ACTION_TOKEN=generate-a-long-random-secret");
   Logger.log("PRIVATE_CALENDAR_ID=your-private-source-calendar@gmail.com");
   Logger.log("PUBLIC_CALENDAR_ID=your-public-availability-calendar@group.calendar.google.com");
   Logger.log("EVENT_TITLE_PREFIX=Music");
   Logger.log("PUBLIC_EVENT_TITLE=Booked / On Hold");
   Logger.log("NOTIFICATION_EMAIL=you@example.com");
+  Logger.log("Requests are stored in the Booking Requests tab. Calendar events are created only after admin approval.");
   Logger.log("DEFAULT_LOOKAHEAD_DAYS=90");
   Logger.log("MIN_SUBMIT_SECONDS=4");
   Logger.log("COOLDOWN_SECONDS=600");
   Logger.log("SYNC_LOOKAHEAD_DAYS=180");
   Logger.log("SYNC_PAST_DAYS=2");
+}
+
+const BOOKING_HEADERS = [
+  "Request ID", "Submitted At", "Status", "Music Type", "Event Date",
+  "Start Time", "End Time", "Location", "Offered Rate", "Gear Provided",
+  "Load In", "Contact Name", "Notes", "Requester Timezone", "Fingerprint",
+  "Private Calendar Event ID", "Public Calendar Event ID", "Decision At", "Admin Notes"
+];
+
+function getBookingSheet() {
+  const spreadsheetId = clean(PropertiesService.getScriptProperties().getProperty("BOOKING_SPREADSHEET_ID"));
+  if (!spreadsheetId) throw new Error("Missing script property: BOOKING_SPREADSHEET_ID.");
+  const spreadsheet = SpreadsheetApp.openById(spreadsheetId);
+  let sheet = spreadsheet.getSheetByName("Booking Requests");
+  if (!sheet) sheet = spreadsheet.insertSheet("Booking Requests");
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, BOOKING_HEADERS.length).setValues([BOOKING_HEADERS]);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function sendBookingRequestNotification(notificationEmail, details, requestId) {
+  const subject = "New Nanoe Biroe booking request - " + details.dateValue;
+  const body = [
+    "A new booking request has been received.",
+    "",
+    "Request ID: " + requestId,
+    "Status: Pending",
+    "Event: " + details.musicType,
+    "Date: " + details.dateValue,
+    "Time: " + details.startTime + " - " + details.endTime,
+    "Location: " + details.location,
+    "Offered rate: " + details.rate,
+    "Gear provided: " + details.gearProvided,
+    "Load in: " + details.loadIn,
+    "Contact: " + (details.contact || "-"),
+    "",
+    "Notes:",
+    details.notes || "-"
+  ].join("\n");
+  MailApp.sendEmail({ to: notificationEmail, subject, body, name: "Nanoe Biroe Booking" });
+}
+
+function handleAdminAction(action, params, config) {
+  const expectedToken = clean(PropertiesService.getScriptProperties().getProperty("ADMIN_ACTION_TOKEN"));
+  const suppliedToken = clean(params.adminToken);
+  if (!expectedToken || suppliedToken !== expectedToken) {
+    return jsonpResponse("", { ok: false, error: "Unauthorized." });
+  }
+
+  const sheet = getBookingSheet();
+  const values = sheet.getDataRange().getValues();
+  if (action === "adminList") {
+    const requests = values.slice(1).map(function(row) {
+      return {
+        requestId: String(row[0]),
+        submittedAt: row[1] instanceof Date ? row[1].toISOString() : String(row[1]),
+        status: String(row[2]),
+        musicType: String(row[3]),
+        date: String(row[4]),
+        startTime: String(row[5]),
+        endTime: String(row[6]),
+        location: String(row[7]),
+        rate: String(row[8]),
+        contact: String(row[11]),
+        notes: String(row[12])
+      };
+    });
+    return jsonpResponse("", { ok: true, requests: requests });
+  }
+
+  const requestId = clean(params.requestId);
+  if (!requestId) return jsonpResponse("", { ok: false, error: "Missing requestId." });
+  const rowIndex = values.findIndex(function(row, index) {
+    return index > 0 && String(row[0]) === requestId;
+  });
+  if (rowIndex < 1) return jsonpResponse("", { ok: false, error: "Request not found." });
+
+  const row = values[rowIndex];
+  const currentStatus = String(row[2]);
+  if (currentStatus !== "Pending" && currentStatus !== "Under Review") {
+    return jsonpResponse("", { ok: false, error: "Request is already " + currentStatus + "." });
+  }
+
+  const adminNotes = clean(params.adminNotes);
+  if (action === "reject") {
+    sheet.getRange(rowIndex + 1, 3).setValue("Rejected");
+    sheet.getRange(rowIndex + 1, 18).setValue(new Date());
+    sheet.getRange(rowIndex + 1, 19).setValue(adminNotes);
+    return jsonpResponse("", { ok: true, status: "Rejected", requestId: requestId });
+  }
+
+  const privateCalendar = getCalendarOrThrow(config.privateCalendarId, "Private calendar not found.");
+  const publicCalendar = getCalendarOrThrow(config.publicCalendarId, "Public calendar not found.");
+  const eventTimes = buildTimedRange(String(row[4]), String(row[5]), String(row[6]), privateCalendar.getTimeZone());
+  const conflicts = privateCalendar.getEvents(eventTimes.start, eventTimes.end);
+  if (conflicts.length) {
+    return jsonpResponse("", { ok: false, error: "Calendar conflict: review the date before approving." });
+  }
+
+  const details = {
+    musicType: String(row[3]), dateValue: String(row[4]), startTime: String(row[5]),
+    endTime: String(row[6]), location: String(row[7]), rate: String(row[8]),
+    gearProvided: String(row[9]), loadIn: String(row[10]), contact: String(row[11]),
+    notes: String(row[12]), timezone: String(row[13])
+  };
+  const privateEvent = privateCalendar.createEvent(
+    config.eventTitlePrefix + " (" + details.musicType + "): " + details.location,
+    eventTimes.start, eventTimes.end,
+    { description: buildPrivateEventDescription(details), location: details.location }
+  );
+  privateEvent.setColor(CalendarApp.EventColor.PALE_GREEN);
+  const publicEvent = upsertPublicBlockForSourceEvent(privateEvent, publicCalendar, config);
+
+  sheet.getRange(rowIndex + 1, 3).setValue("Approved");
+  sheet.getRange(rowIndex + 1, 16).setValue(privateEvent.getId());
+  sheet.getRange(rowIndex + 1, 17).setValue(publicEvent ? publicEvent.getId() : "");
+  sheet.getRange(rowIndex + 1, 18).setValue(new Date());
+  sheet.getRange(rowIndex + 1, 19).setValue(adminNotes);
+  return jsonpResponse("", { ok: true, status: "Approved", requestId: requestId });
 }
