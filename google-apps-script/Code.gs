@@ -580,11 +580,14 @@ function jsonpResponse(callback, payload) {
 
 function printSetupInstructions() {
   Logger.log("Add these Script Properties:");
+  Logger.log("BOOKING_SPREADSHEET_ID=your-google-sheet-id");
+  Logger.log("ADMIN_ACTION_TOKEN=generate-a-long-random-secret");
   Logger.log("PRIVATE_CALENDAR_ID=your-private-source-calendar@gmail.com");
   Logger.log("PUBLIC_CALENDAR_ID=your-public-availability-calendar@group.calendar.google.com");
   Logger.log("EVENT_TITLE_PREFIX=Music");
   Logger.log("PUBLIC_EVENT_TITLE=Booked / On Hold");
   Logger.log("NOTIFICATION_EMAIL=you@example.com");
+  Logger.log("Requests are stored in the Booking Requests tab. Calendar events are created only after admin approval.");
   Logger.log("DEFAULT_LOOKAHEAD_DAYS=90");
   Logger.log("MIN_SUBMIT_SECONDS=4");
   Logger.log("COOLDOWN_SECONDS=600");
