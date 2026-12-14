@@ -1,7 +1,7 @@
 const config = {
-  title: "Check dates. Book fast.",
+  title: "Request a booking with Nanoe Biroe.",
   intro:
-    "If the date looks free, send the details through and I will pencil it in.",
+    "Check the date and send your event details. Every request is reviewed by Nanoe Biroe before it is confirmed.",
   publicCalendarEmbedUrl:
     "https://calendar.google.com/calendar/embed?src=ialdeqca146a7eggkirrh1mjcc%40group.calendar.google.com&ctz=Australia%2FBrisbane",
   publicCalendarPageUrl:
@@ -108,16 +108,13 @@ submissionFrame.addEventListener("load", () => {
 
   pendingSubmission = false;
   submitButton.disabled = false;
-  submitButton.textContent = "Create pencilled event";
-  setStatus("Booking submitted. The calendar is refreshing now.", "success");
+  submitButton.textContent = "Send booking request";
+  setStatus("Your booking request has been received. Status: Pending. The date is not confirmed until Nanoe Biroe approves it.", "success");
   bookingForm.reset();
   timezoneInput.value = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
   startedAtInput.value = String(Date.now());
 
-  window.setTimeout(() => {
-    refreshCalendarEmbed();
-    setStatus("Booking submitted and calendar refreshed.", "success");
-  }, 600);
+
 });
 
 bookingForm.addEventListener("submit", (event) => {
@@ -134,7 +131,7 @@ bookingForm.addEventListener("submit", (event) => {
   pendingSubmission = true;
   submitButton.disabled = true;
   submitButton.textContent = "Submitting...";
-  setStatus("Submitting booking and creating calendar event...", "");
+  setStatus("Sending booking request for review...", "");
 
   window.setTimeout(() => {
     if (!pendingSubmission) {
@@ -143,9 +140,9 @@ bookingForm.addEventListener("submit", (event) => {
 
     pendingSubmission = false;
     submitButton.disabled = false;
-    submitButton.textContent = "Create pencilled event";
+    submitButton.textContent = "Send booking request";
     setStatus(
-      "The submission may have gone through, but the site did not get a confirmation response. Check the calendar and try again if needed.",
+      "We could not verify the request response. Please contact Nanoe Biroe before submitting again to avoid duplicates.",
       "error"
     );
     startedAtInput.value = String(Date.now());
